@@ -77,8 +77,87 @@ public actor OpenSubtitlesClient {
         return result
     }
 
+    /// Every subtitle in `language` for a video, to choose from: hash matches
+    /// first, then name matches, each by download count. One entry per file ID,
+    /// at most `limit`. An empty list means no result.
+    public func searchSubtitles(
+        for videoURL: URL,
+        language: String,
+        credentials: OpenSubtitlesCredentials,
+        limit: Int = 30
+    ) async throws -> [SubtitleCandidate] {
+        let auth = try await authenticate(credentials)
+        var candidates: [SubtitleCandidate] = []
+        if let hash = try? OpenSubtitlesHash.calculate(for: videoURL) {
+            let hashResults = try await search(
+                parameters: [
+                    URLQueryItem(name: "languages", value: language),
+                    URLQueryItem(name: "moviehash", value: hash.hash),
+                    URLQueryItem(name: "moviebytesize", value: String(hash.byteSize)),
+                    URLQueryItem(name: "order_by", value: "download_count"),
+                    URLQueryItem(name: "order_direction", value: "desc")
+                ],
+                auth: auth,
+                apiKey: credentials.apiKey
+            )
+            candidates += Self.candidates(from: hashResults, hashSearch: true)
+        }
+        let nameResults = try await search(
+            parameters: [
+                URLQueryItem(name: "languages", value: language),
+                URLQueryItem(name: "query", value: videoURL.deletingPathExtension().lastPathComponent),
+                URLQueryItem(name: "order_by", value: "download_count"),
+                URLQueryItem(name: "order_direction", value: "desc")
+            ],
+            auth: auth,
+            apiKey: credentials.apiKey
+        )
+        candidates += Self.candidates(from: nameResults, hashSearch: false)
+        return Self.merged(candidates, limit: limit)
+    }
+
+    /// Hash matches before name matches, then by download count. The first
+    /// entry of a file ID wins.
+    static func merged(_ candidates: [SubtitleCandidate], limit: Int) -> [SubtitleCandidate] {
+        var seen = Set<Int>()
+        let unique = candidates.filter { seen.insert($0.fileID).inserted }
+        let ordered = unique.enumerated().sorted { lhs, rhs in
+            if lhs.element.matchedByHash != rhs.element.matchedByHash { return lhs.element.matchedByHash }
+            if lhs.element.downloadCount != rhs.element.downloadCount { return lhs.element.downloadCount > rhs.element.downloadCount }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+        return Array(ordered.prefix(max(0, limit)))
+    }
+
+    static func candidates(from results: [SubtitleResult], hashSearch: Bool) -> [SubtitleCandidate] {
+        results.compactMap { result in
+            let attributes = result.attributes
+            guard let file = attributes.files.first else { return nil }
+            let name = [attributes.release, file.fileName]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? "Subtitle \(file.fileID)"
+            return SubtitleCandidate(
+                fileID: file.fileID,
+                releaseName: name,
+                language: attributes.language ?? "",
+                downloadCount: attributes.downloadCount ?? 0,
+                hearingImpaired: attributes.hearingImpaired ?? false,
+                // A hash search can return name matches too. The API flags the real ones.
+                matchedByHash: hashSearch && (attributes.moviehashMatch ?? true)
+            )
+        }
+    }
+
     public func download(
         match: SubtitleMatch,
+        credentials: OpenSubtitlesCredentials
+    ) async throws -> Data {
+        try await download(fileID: match.fileID, credentials: credentials)
+    }
+
+    /// Downloads one subtitle file as SRT. `fileID` comes from a search result.
+    public func download(
+        fileID: Int,
         credentials: OpenSubtitlesCredentials
     ) async throws -> Data {
         let auth = try await authenticate(credentials)
@@ -86,7 +165,7 @@ public actor OpenSubtitlesClient {
         var linkRequest = request(url: endpoint, apiKey: credentials.apiKey, token: auth.token)
         linkRequest.httpMethod = "POST"
         linkRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        linkRequest.httpBody = try JSONEncoder().encode(DownloadRequest(fileID: match.fileID, subFormat: "srt"))
+        linkRequest.httpBody = try JSONEncoder().encode(DownloadRequest(fileID: fileID, subFormat: "srt"))
 
         let (responseData, response) = try await URLSession.shared.data(for: linkRequest)
         try validate(response, data: responseData)
@@ -219,17 +298,28 @@ struct LoginResponse: Decodable {
     }
 }
 
-private struct SearchResponse: Decodable {
+struct SearchResponse: Decodable {
     let data: [SubtitleResult]
 }
 
-private struct SubtitleResult: Decodable {
+struct SubtitleResult: Decodable {
     let attributes: SubtitleAttributes
 }
 
-private struct SubtitleAttributes: Decodable {
+struct SubtitleAttributes: Decodable {
     let release: String?
+    let language: String?
+    let downloadCount: Int?
+    let hearingImpaired: Bool?
+    let moviehashMatch: Bool?
     let files: [SubtitleFile]
+
+    enum CodingKeys: String, CodingKey {
+        case release, language, files
+        case downloadCount = "download_count"
+        case hearingImpaired = "hearing_impaired"
+        case moviehashMatch = "moviehash_match"
+    }
 }
 
 struct SubtitleFile: Decodable {

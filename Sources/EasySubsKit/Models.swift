@@ -67,3 +67,23 @@ public struct SubtitleMatch: Sendable {
     public let matchedByHash: Bool
 }
 
+/// One search result to choose from: `searchSubtitles` returns a list of these.
+public struct SubtitleCandidate: Equatable, Sendable {
+    public let fileID: Int
+    public let releaseName: String
+    public let language: String
+    public let downloadCount: Int
+    public let hearingImpaired: Bool
+    /// True when OpenSubtitles matched the file hash, false for a name match.
+    public let matchedByHash: Bool
+
+    public init(fileID: Int, releaseName: String, language: String, downloadCount: Int, hearingImpaired: Bool, matchedByHash: Bool) {
+        self.fileID = fileID
+        self.releaseName = releaseName
+        self.language = language
+        self.downloadCount = downloadCount
+        self.hearingImpaired = hearingImpaired
+        self.matchedByHash = matchedByHash
+    }
+}
+
