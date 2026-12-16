@@ -182,6 +182,12 @@ public actor OpenSubtitlesClient {
         return subtitleData
     }
 
+    /// One login with the credentials. It throws what a search would throw at its first step, so a
+    /// settings page can test the API key, the username and the password without a search.
+    public func verify(_ credentials: OpenSubtitlesCredentials) async throws {
+        _ = try await authenticate(credentials)
+    }
+
     private func authenticate(_ credentials: OpenSubtitlesCredentials) async throws -> Authentication {
         if authenticatedCredentials == credentials,
            let sessionToken,
