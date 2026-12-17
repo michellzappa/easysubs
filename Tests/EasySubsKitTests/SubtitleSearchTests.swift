@@ -43,4 +43,26 @@ final class SubtitleSearchTests: XCTestCase {
         ], limit: 3)
         XCTAssertEqual(merged.map(\.fileID), [4, 1, 3])
     }
+
+    private func parameters(_ name: String, _ title: SubtitleSearchTitle? = nil) -> [String: String] {
+        let items = OpenSubtitlesClient.titleParameters(for: URL(fileURLWithPath: "/media/\(name)"), title: title)
+        return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+    }
+
+    func testAnEpisodeFileAsksForTheShowAndTheNumbers() {
+        XCTAssertEqual(parameters("Some.Show.S03E05.1080p.mkv"), ["query": "Some Show", "season_number": "3", "episode_number": "5"])
+        XCTAssertEqual(parameters("Some Show - S03E05.mkv"), ["query": "Some Show", "season_number": "3", "episode_number": "5"])
+    }
+
+    func testATMDBIDReplacesTheName() {
+        XCTAssertEqual(
+            parameters("Some Show - S03E05.mkv", SubtitleSearchTitle(tmdbID: 42, season: 3, episode: 5)),
+            ["parent_tmdb_id": "42", "season_number": "3", "episode_number": "5"]
+        )
+        XCTAssertEqual(parameters("A Film (2020).mkv", SubtitleSearchTitle(tmdbID: 7)), ["tmdb_id": "7"])
+    }
+
+    func testAFilmFileAsksForItsName() {
+        XCTAssertEqual(parameters("A Film (2020).mkv"), ["query": "A Film (2020)"])
+    }
 }

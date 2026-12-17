@@ -38,6 +38,7 @@ public actor OpenSubtitlesClient {
         for videoURL: URL,
         language: String,
         credentials: OpenSubtitlesCredentials,
+        title: SubtitleSearchTitle? = nil,
         onHashComplete: @Sendable () async -> Void
     ) async throws -> SubtitleMatch {
         let auth = try await authenticate(credentials)
@@ -60,17 +61,7 @@ public actor OpenSubtitlesClient {
             await onHashComplete()
         }
 
-        let filename = videoURL.deletingPathExtension().lastPathComponent
-        let nameResults = try await search(
-            parameters: [
-                URLQueryItem(name: "languages", value: language),
-                URLQueryItem(name: "query", value: filename),
-                URLQueryItem(name: "order_by", value: "download_count"),
-                URLQueryItem(name: "order_direction", value: "desc")
-            ],
-            auth: auth,
-            apiKey: credentials.apiKey
-        )
+        let nameResults = try await nameSearch(for: videoURL, language: language, title: title, auth: auth, apiKey: credentials.apiKey)
         guard let result = bestMatch(in: nameResults, matchedByHash: false) else {
             throw OpenSubtitlesError.noMatch
         }
@@ -84,6 +75,7 @@ public actor OpenSubtitlesClient {
         for videoURL: URL,
         language: String,
         credentials: OpenSubtitlesCredentials,
+        title: SubtitleSearchTitle? = nil,
         limit: Int = 30
     ) async throws -> [SubtitleCandidate] {
         let auth = try await authenticate(credentials)
@@ -102,18 +94,61 @@ public actor OpenSubtitlesClient {
             )
             candidates += Self.candidates(from: hashResults, hashSearch: true)
         }
-        let nameResults = try await search(
-            parameters: [
-                URLQueryItem(name: "languages", value: language),
-                URLQueryItem(name: "query", value: videoURL.deletingPathExtension().lastPathComponent),
-                URLQueryItem(name: "order_by", value: "download_count"),
-                URLQueryItem(name: "order_direction", value: "desc")
-            ],
-            auth: auth,
-            apiKey: credentials.apiKey
-        )
+        let nameResults = try await nameSearch(for: videoURL, language: language, title: title, auth: auth, apiKey: credentials.apiKey)
         candidates += Self.candidates(from: nameResults, hashSearch: false)
         return Self.merged(candidates, limit: limit)
+    }
+
+    /// The search without the file hash. A title the database does not know by ID falls back to the file name.
+    private func nameSearch(
+        for videoURL: URL, language: String, title: SubtitleSearchTitle?, auth: Authentication, apiKey: String
+    ) async throws -> [SubtitleResult] {
+        func run(_ title: SubtitleSearchTitle?) async throws -> [SubtitleResult] {
+            try await search(
+                parameters: [URLQueryItem(name: "languages", value: language)]
+                    + Self.titleParameters(for: videoURL, title: title)
+                    + [
+                        URLQueryItem(name: "order_by", value: "download_count"),
+                        URLQueryItem(name: "order_direction", value: "desc")
+                    ],
+                auth: auth,
+                apiKey: apiKey
+            )
+        }
+        let results = try await run(title)
+        guard results.isEmpty, title?.tmdbID != nil else { return results }
+        return try await run(SubtitleSearchTitle(season: title?.season, episode: title?.episode))
+    }
+
+    /// Which title and episode to ask for. The results come back by popularity, so a query that
+    /// does not fix the title gives the popular subtitles of other shows with the same numbers.
+    /// A TMDB ID fixes it. Without one, the show name and the numbers come from the file name.
+    static func titleParameters(for videoURL: URL, title: SubtitleSearchTitle?) -> [URLQueryItem] {
+        let filename = videoURL.deletingPathExtension().lastPathComponent
+        var season = title?.season
+        var episode = title?.episode
+        var show = filename
+        if let match = filename.wholeMatch(of: /(?i)(.*?)(?:[ ._\-]+|^)s(\d{1,2})[ ._]?e(\d{1,3}).*/) {
+            show = String(match.1)
+                .replacingOccurrences(of: ".", with: " ")
+                .replacingOccurrences(of: "_", with: " ")
+                .trimmingCharacters(in: CharacterSet(charactersIn: " -"))
+            season = season ?? Int(match.2)
+            episode = episode ?? Int(match.3)
+        }
+        var numbers: [URLQueryItem] = []
+        if let season, let episode {
+            numbers = [
+                URLQueryItem(name: "season_number", value: String(season)),
+                URLQueryItem(name: "episode_number", value: String(episode))
+            ]
+        }
+        if let tmdbID = title?.tmdbID {
+            let key = numbers.isEmpty ? "tmdb_id" : "parent_tmdb_id"
+            return [URLQueryItem(name: key, value: String(tmdbID))] + numbers
+        }
+        if show.isEmpty { show = filename }
+        return [URLQueryItem(name: "query", value: show)] + numbers
     }
 
     /// Hash matches before name matches, then by download count. The first

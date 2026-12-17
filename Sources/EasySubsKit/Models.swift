@@ -87,3 +87,16 @@ public struct SubtitleCandidate: Equatable, Sendable {
     }
 }
 
+/// What a video is, when the caller knows it. It keeps a search to the one title and episode.
+public struct SubtitleSearchTitle: Sendable, Equatable {
+    /// The TMDB ID of the movie, or of the show for an episode.
+    public var tmdbID: Int?
+    public var season: Int?
+    public var episode: Int?
+
+    public init(tmdbID: Int? = nil, season: Int? = nil, episode: Int? = nil) {
+        self.tmdbID = tmdbID
+        self.season = season
+        self.episode = episode
+    }
+}
